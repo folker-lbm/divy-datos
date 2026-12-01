@@ -27,8 +27,11 @@ arrecife). Con mar de viento de un lado y mar de fondo de otro, la dirección me
    10 s de periodo de pico. En barco, sin cambio.
 6. Viento y rachas cuentan si el viento sopla desde una dirección con agua suficiente para formar mar de 0,25 m con
    40 km/h (el criterio con el que T126 da una dirección por abrigada del viento), en lugar de «dentro del sector».
-7. Barco (propuesta para decidir): con el oleaje total por encima del umbral difícil de barco, el mar en la entrada no
-   baja del umbral bueno de barco, porque la travesía hasta el punto abrigado también cuenta (Berlengas con 3 m).
+7. Barco (decisión del 1 dic): con el oleaje total por encima del umbral difícil de barco, el punto de barco no sale
+   bueno, porque la travesía hasta el punto abrigado también cuenta (Berlengas con 3 m). Fija un color mínimo
+   (regular, columna `minReg`), no la altura en la entrada.
+8. Spots curados a mano (decisión del 1 dic): siguen con el sector curado y sin trenes hasta revisarlos
+   (`datos/t139-curados.json`, 180: los que T126 dejó como estaban y el sector de Canarias de las fuentes).
 """
 import gzip
 import json
@@ -58,6 +61,8 @@ RAYOS = Path(__file__).resolve().parent / 'datos' / 't139-rayos.json.gz'
 # Spots que no usan los trenes (siguen con el sector): en tierra de OSM, con la posición aproximada o movida más de
 # 0,5 km, o con la coordenada redondeada (prueba y revisión del 27 nov).
 EXCLUIDOS = Path(__file__).resolve().parent / 'datos' / 't139-excluidos.json'
+CURADOS = Path(__file__).resolve().parent / 'datos' / 't139-curados.json'
+CON_CURADOS = os.environ.get('T139_CURADOS') == '1'  # para comparar: los curados también con trenes
 SIN_ARRECIFE = object()
 
 
@@ -75,10 +80,13 @@ def hm0_viento(u_kmh, f_km):
 
 
 def cargar_rayos(path=RAYOS, excluidos=EXCLUIDOS):
-    """{id: {"f": [72 km], "s": "0/1 x 72"}} de T126 (mundo, 19 nov) y de España (mismo método, 27 nov), sin los excluidos."""
+    """{id: {"f": [72 km], "s": "0/1 x 72"}} de T126 (mundo, 19 nov) y de España (mismo método, 27 nov), sin los excluidos
+    ni los curados."""
     with gzip.open(path, 'rt') as fh:
         rayos = json.load(fh)
-    fuera = json.loads(Path(excluidos).read_text())['spots'] if excluidos and Path(excluidos).exists() else {}
+    fuera = dict(json.loads(Path(excluidos).read_text())['spots']) if excluidos and Path(excluidos).exists() else {}
+    if not CON_CURADOS and CURADOS.exists():
+        fuera.update(json.loads(CURADOS.read_text()))
     return {k: v for k, v in rayos.items() if k not in fuera}
 
 
@@ -171,9 +179,12 @@ def entrada(rayo, trenes, viento=None, total=None, sector=None, arrecife=SIN_ARR
             det['local'] = [local, None]  # sin periodo: el mar corto que se forma delante no baja el umbral
     h = math.sqrt(sum(v[0] ** 2 for v in det.values()))
     dom = max(det.values(), key=lambda v: v[0]) if det else None
-    if barco and TOPE_BARCO and total is not None and total > BARCO_DIFICIL:
-        h = max(h, BARCO_BUENO)
     return h, (dom[1] if dom else None), det
+
+
+def minimo_barco(total, barco):
+    """1 si el punto de barco no puede salir bueno por el mar de fuera (fija regular como mínimo); si no, 0."""
+    return int(bool(barco and TOPE_BARCO and total is not None and total > BARCO_DIFICIL))
 
 
 def factor_periodo(tm, barco):

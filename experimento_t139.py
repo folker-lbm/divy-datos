@@ -208,13 +208,13 @@ def main():
             if not T.misma_fuente(x['tag'], x['km'], p.get('seaCellKm')):
                 otra_fuente.append(sid)  # la previsión usa otro modelo u otra celda (CARICOOS): sin trenes
                 continue
-            col = {k: [] for k in ('hsE', 'fE', 'tm', 'k', 'wexp', 'tot', 'ww', 'sw1', 'sw2')}
+            col = {k: [] for k in ('hsE', 'fE', 'tm', 'k', 'minReg', 'wexp', 'tot', 'ww', 'sw1', 'sw2')}
             for n, c in enumerate(claves):
                 fila = x['h'].get(c)
                 wind, wdir = p.get('wind', [None] * len(claves))[n], p.get('wdir', [None] * len(claves))[n]
                 col['wexp'].append(None if wdir is None else int(T.viento_cuenta(ray, wdir)))
                 if not fila or not fila.get('tot'):
-                    for k in ('hsE', 'fE', 'tm', 'k', 'tot', 'ww', 'sw1', 'sw2'):
+                    for k in ('hsE', 'fE', 'tm', 'k', 'minReg', 'tot', 'ww', 'sw1', 'sw2'):
                         col[k].append(None)
                     continue
                 h, tm, _ = T.entrada(ray, {k: fila.get(k) for k in ('ww', 'sw1', 'sw2')}, (wind, wdir), fila['tot'][0], s['open'], s.get('reefOpen', T.SIN_ARRECIFE), barco.get(sid, False))
@@ -222,6 +222,7 @@ def main():
                 col['fE'].append(round(h / fila['tot'][0], 3) if fila['tot'][0] else None)
                 col['tm'].append(tm)
                 col['k'].append(round(T.factor_periodo(tm, barco.get(sid, False)), 3))
+                col['minReg'].append(T.minimo_barco(fila['tot'][0], barco.get(sid, False)))
                 for k in ('tot', 'ww', 'sw1', 'sw2'):
                     col[k].append(fila.get(k))
                 hp = p.get('hs', [None] * len(claves))[n]

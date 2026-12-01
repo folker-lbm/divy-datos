@@ -26,10 +26,12 @@ for f in sorted(d.glob('sombra-*.json')):
             wind, wdir = p['wind'][i], p['wdir'][i]
             v['wexp'][i] = None if wdir is None else int(T.viento_cuenta(ray, wdir))
             v.setdefault('fE', [None] * len(v['tot']))
+            v.setdefault('minReg', [None] * len(v['tot']))
             if not tot:
                 continue
             h, tm, _ = T.entrada(ray, {k: v[k][i] for k in ('ww', 'sw1', 'sw2')}, (wind, wdir), tot[0], cat[sid]['open'], cat[sid].get('reefOpen', T.SIN_ARRECIFE), barco.get(sid, False))
             v['hsE'][i], v['tm'][i], v['k'][i] = round(h, 2), tm, round(T.factor_periodo(tm, barco.get(sid, False)), 3)
             v['fE'][i] = round(h / tot[0], 3) if tot[0] else None
+            v['minReg'][i] = T.minimo_barco(tot[0], barco.get(sid, False))
     f.write_text(json.dumps(som, separators=(',', ':')))
     print(r, len(som['spots']))
