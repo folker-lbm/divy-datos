@@ -640,6 +640,27 @@
 "yanbu": "posición movida 0.7 km (más de 0,5 km)",
 "zabargad-island": "posición aproximada en el catálogo (approx)",
 "zacatoso": "en tierra de OSM",
-"zeelandbrug": "en tierra de OSM"
+"zeelandbrug": "en tierra de OSM",
+"faro-mourisca": "validación con satélite del 1 dic: coordenada 1 km mar adentro en la ría",
+"flandres": "validación con satélite del 1 dic: coordenada en tierra (Berlenga)",
+"baia-do-forte": "validación con satélite del 1 dic: coordenada en tierra (Berlenga)",
+"tre-pietrazze": "validación con satélite del 1 dic: coordenada en tierra (Capo Milazzo)",
+"sari-mehmet": "validación con satélite del 1 dic: coordenada en otro lugar (Marmaris, no Sarıgerme)",
+"agios-savvas": "validación con satélite del 1 dic: coordenada en tierra",
+"brothers": "validación con satélite del 1 dic: coordenada en otro lugar (no está en Zante)",
+"occhio-di-dio": "validación con satélite del 1 dic: coordenada casi en tierra (Tavolara)",
+"pleora-point": "validación con satélite del 1 dic: coordenada en otro lugar (golfo de Mirabello)",
+"nemo-reef": "validación con satélite del 1 dic: coordenada en tierra",
+"dog-point-sanur-bali": "validación con satélite del 1 dic: coordenada dentro de la laguna",
+"gili-medas": "validación con satélite del 1 dic: coordenada en otro lugar (Kuta, no Belongas)",
+"tatsunokuchi": "validación con satélite del 1 dic: rayos por un estrecho de 150 m bajo un puente",
+"missiones": "validación con satélite del 1 dic: coordenada 800 m mar adentro para una entrada de costa",
+"the-steps": "validación con satélite del 1 dic: coordenada en tierra",
+"putataua-bay": "validación con satélite del 1 dic: coordenada en tierra",
+"ventanas-del-canelo": "validación con satélite del 1 dic: coordenada dudosa; los rayos no ven la punta del Canelo",
+"pedra-do-spinola": "validación con satélite del 1 dic: rayos rasantes al Cabo Raso",
+"skalakia": "validación con satélite del 1 dic: rayos rasantes a la isla de Proti",
+"barcazas-bahia-de-santa-marta": "validación con satélite del 1 dic: rayos rasantes a la punta del morro",
+"manta-s-city": "validación con satélite del 1 dic: reefOpen [45, 175] contradice la imagen"
 }
 }

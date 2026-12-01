@@ -30,6 +30,12 @@ arrecife). Con mar de viento de un lado y mar de fondo de otro, la dirección me
 7. Barco (decisión del 1 dic): con el oleaje total por encima del umbral difícil de barco, el punto de barco no sale
    bueno, porque la travesía hasta el punto abrigado también cuenta (Berlengas con 3 m). Fija un color mínimo
    (regular, columna `minReg`), no la altura en la entrada.
+9. Validación con satélite del 1 dic (100 spots, 4 revisores):
+   - el mar de viento que se forma delante también pasa por el factor del arrecife (antes no: lagoons en rojo falso);
+   - un mar de viento cuya dirección media llega tapada (los 7 rayos de ±15° sin camino) no se reabre con el abanico:
+     llega por su suelo, que es SUELO_VIENTO (0,10), porque el mar corto apenas se refracta;
+   - el periodo solo baja el umbral si el tren que manda llega de verdad (no por el suelo) y con al menos 0,4 m;
+   - margen: si el factor de la entrada queda a menos de 0,1 del de hoy, se usa el de hoy (sin cambios por centímetros).
 8. Spots curados a mano (decisión del 1 dic): siguen con el sector curado y sin trenes hasta revisarlos
    (`datos/t139-curados.json`, 180: los que T126 dejó como estaban y el sector de Canarias de las fuentes).
 """
@@ -54,6 +60,9 @@ VIENTO_REF, MAR_REF = 40.0, 0.25  # km/h y m: criterio de T126 para que el vient
 # refracción ni las reflexiones, que meten mar de fondo detrás de las puntas (Honolua Bay con el mar del norte, prueba del
 # 27 nov); con el suelo, ningún tren llega más flojo de lo que hoy llega el oleaje a un spot abrigado.
 SUELO = float(os.environ.get('T139_SUELO', 0.25))
+SUELO_VIENTO = float(os.environ.get('T139_SUELO_VIENTO', 0.10))  # validación del 1 dic: el mar corto no dobla la tierra
+K_ALTURA_MIN = 0.4  # m en la entrada del tren que manda para que el periodo baje el umbral
+BANDA = float(os.environ.get('T139_BANDA', 0.1))  # margen frente al factor de hoy
 ARRECIFE = 0.6  # el «algo expuesto» del motor de hoy para lo que solo abriga el arrecife (T126, opción D)
 BARCO_DIFICIL, BARCO_BUENO = 1.5, 0.8  # umbrales de mar de barco del motor (thresholdsFor)
 TOPE_BARCO = os.environ.get('T139_TOPE_BARCO', '1') != '0'
@@ -169,17 +178,41 @@ def entrada(rayo, trenes, viento=None, total=None, sector=None, arrecife=SIN_ARR
     escala = total / suma if total and suma > 0 else 1.0
     det = {}
     for k, (hs, d, tm) in crudos.items():
-        f = math.sqrt(fraccion(rayo, d, s_de(k, tm))) * factor_arrecife(d, sector, arrecife)
-        det[k] = [hs * escala * max(SUELO, f), tm]
+        suelo = SUELO_VIENTO if k == 'ww' else SUELO
+        tapado = k == 'ww' and not any(rayo['s'][(_idx(d) + j) % N_RAYOS] == '1' for j in range(-3, 4))
+        f = 0.0 if tapado else math.sqrt(fraccion(rayo, d, s_de(k, tm))) * factor_arrecife(d, sector, arrecife)
+        det[k] = [hs * escala * max(suelo, f), tm, f <= suelo]
     if viento and viento[0] is not None and viento[1] is not None:
         tope = crudos['ww'][0] * escala if 'ww' in crudos else 0.0
-        local = min(hm0_viento(viento[0], fetch_dir(rayo, viento[1])), tope)
+        local = min(hm0_viento(viento[0], fetch_dir(rayo, viento[1])), tope) * factor_arrecife(viento[1], sector, arrecife)
         if local > det.get('ww', [0])[0]:
             det.pop('ww', None)
-            det['local'] = [local, None]  # sin periodo: el mar corto que se forma delante no baja el umbral
+            det['local'] = [local, None, False]  # sin periodo: el mar corto que se forma delante no baja el umbral
     h = math.sqrt(sum(v[0] ** 2 for v in det.values()))
     dom = max(det.values(), key=lambda v: v[0]) if det else None
-    return h, (dom[1] if dom else None), det
+    tm_dom = dom[1] if dom and not dom[2] and dom[0] >= K_ALTURA_MIN else None
+    return h, tm_dom, det
+
+
+def factor_hoy(d, sector, arrecife=SIN_ARRECIFE):
+    """Factor del motor de hoy para el oleaje total que viene de `d`: 1 dentro del sector (0,6 si solo abriga el
+    arrecife), 0,6 a menos de 30° y 0,25 fuera."""
+    dist = distancia_sector(d, sector)
+    if dist == 0:
+        return factor_arrecife(d, sector, arrecife)
+    return 0.6 if dist < 30 else 0.25
+
+
+def factor_entrada(h, total, sector, arrecife=SIN_ARRECIFE):
+    """fE: factor del mar en la entrada sobre el total, con el margen frente al de hoy. `total`: (altura, dirección)."""
+    if not total or not total[0]:
+        return None
+    fe = h / total[0]
+    if total[1] is not None and sector is not None:
+        hoy = factor_hoy(total[1], sector, arrecife)
+        if abs(fe - hoy) < BANDA:
+            return hoy
+    return round(fe, 3)
 
 
 def minimo_barco(total, barco):
