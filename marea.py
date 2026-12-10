@@ -19,6 +19,7 @@ Qué se calcula en cada spot:
 
 Lo que no sabe: la fuerza dentro de un canal estrecho (celdas de 9 km). Da el ritmo y el sentido de la zona.
 """
+import collections
 import math
 import os
 from datetime import datetime, timedelta, timezone
@@ -46,6 +47,31 @@ VAIVEN_MAX = 0.5
 REPUNTE_FRAC = 0.35
 # Corriente de marea tan floja que no merece la pena hablar de ritmo (km/h de máximo en toda la ventana).
 FLOJA_KMH = 0.3
+# T189 (10 dic): sentido dudoso. Si dos fuentes de la marea del spot no coinciden en el sentido (correlación de los
+# vectores hora a hora por debajo de SENTIDO_MIN), no se sabe hacia dónde va el agua y no se publica el rumbo: la app
+# enseña solo la velocidad. Se compara (1) STOFS con Copernicus en su celda, si Copernicus llega a SENTIDO_KMH (más floja,
+# su sentido no dice nada), y (2) la celda elegida por ser la más fuerte con la más cercana, si no son la misma. En
+# Filipinas (T189), el nodo de STOFS de Kilima Wall (Puerto Galera) daba −0,71 con Copernicus y en Anda la celda más fuerte
+# −0,67 con la cercana: Divy daba la corriente al revés que los demás modelos. La velocidad no cambia (no se baja sin
+# pruebas): solo se quita el rumbo.
+SENTIDO_MIN = 0.3
+SENTIDO_KMH = 0.3
+# Con Copernicus más flojo (desde SENTIDO_KMH_REVES), solo si STOFS va claramente al revés (Pamilacan: −0,48 con 0,23 km/h).
+SENTIDO_KMH_REVES = 0.15
+SENTIDO_REVES = -0.3
+VECINOS_KM = 3.0
+
+
+def _corr(u1, v1, u2, v2):
+    """Correlación de dos series de vectores (horas finitas en las dos); None si no hay bastantes horas."""
+    a = np.stack([np.asarray(u1, float), np.asarray(v1, float)], 1)
+    b = np.stack([np.asarray(u2, float), np.asarray(v2, float)], 1)
+    ok = np.isfinite(a).all(1) & np.isfinite(b).all(1)
+    if ok.sum() < 24:
+        return None
+    a, b = a[ok], b[ok]
+    den = math.sqrt(float((a * a).sum()) * float((b * b).sum()))
+    return float((a * b).sum() / den) if den else None
 
 
 def _km(a, b):
@@ -306,6 +332,8 @@ def descargar(spots, t0, t1, warnings, opener=None):
     if FUENTE == 'stofs' and stofs is None:
         warnings.append('Marea: DIVY_MAREA_FUENTE=stofs sin datos/marea-stofs.json; se usa Copernicus')
     out = {}
+    predichas = {}  # T189: la marea de STOFS de cada spot, para compararla con la de los nodos vecinos
+    flojo = {}
     try:
         uv, sl = _abrir(DS_UV), _abrir(DS_SL)
         lat, lon = uv.latitude.values, uv.longitude.values
@@ -353,12 +381,32 @@ def descargar(spots, t0, t1, warnings, opener=None):
             best = max(cand, key=lambda n: sm[n])
             k = ks[best]
             u, v = U[:, k].astype(float), V[:, k].astype(float)
+            sin_rumbo = None
+            # T189: la celda más fuerte y la más cercana, ¿van en el mismo sentido? Si no, no se sabe a cuál pertenece el spot.
+            cercana = min(mar, key=lambda n: dists[n])
+            if cercana != best:
+                kc = ks[cercana]
+                c = _corr(u, v, U[:, kc], V[:, kc])
+                if c is not None and c < SENTIDO_MIN:
+                    sin_rumbo = ['celdas', round(c, 2)]
             fuente = 'copernicus'
             if stofs is not None:  # T149: la corriente de marea de STOFS donde hay constantes buenas (marea_stofs.py)
                 p = marea_stofs.predecir(stofs, sid, times)
                 if p is not None:
+                    # T189: lo que se publica es STOFS: que las celdas de Copernicus no coincidan entre sí no dice nada de él.
+                    sin_rumbo = None
+                    # STOFS y Copernicus en la celda más cercana al spot, ¿van en el mismo sentido? Solo se puede saber si
+                    # Copernicus tiene marea allí; con muy poca, solo cuenta si van claramente al revés.
+                    kc = ks[cercana]
+                    uc, vc = U[:, kc].astype(float), V[:, kc].astype(float)
+                    fuerza = np.nanmax(np.hypot(uc, vc)) * 3.6
+                    flojo[sid] = not fuerza >= SENTIDO_KMH  # Copernicus no puede confirmar el sentido de STOFS
+                    c = _corr(p[0], p[1], uc, vc)
+                    if c is not None and ((fuerza >= SENTIDO_KMH and c < SENTIDO_MIN) or (fuerza >= SENTIDO_KMH_REVES and c < SENTIDO_REVES)):
+                        sin_rumbo = ['stofs', round(c, 2)]
                     u, v = p
                     fuente = 'stofs'
+                    predichas[sid] = p
             h = None
             if H is not None:
                 hk = k if np.isfinite(H[0, k]) else None
@@ -371,6 +419,9 @@ def descargar(spots, t0, t1, warnings, opener=None):
                 continue
             info['celdaKm'] = round(dists[best], 1)
             info['fuente'] = fuente
+            # Con la marea floja el rumbo lo marca la corriente general: no hace falta quitarlo.
+            if sin_rumbo and info.get('maxKmh', 0) >= SENTIDO_KMH:
+                info['sinRumbo'] = sin_rumbo
             # ¿Ve el modelo el mar de aquí? Parte de las 9 celdas alrededor del spot que son mar en el modelo, y cuánto
             # cambia la marea entre las celdas de mar cercanas (a CELDA_MAX km): si una corre mucho y otra casi nada,
             # entre ellas hay un paso o una costa que el modelo no resuelve (Cauldron: 3,3 y 0,2 km/h).
@@ -400,4 +451,26 @@ def descargar(spots, t0, t1, warnings, opener=None):
         print(f'  · marea de STOFS en {n} spots (de {esperados} con constantes)', flush=True)
         if n < 0.8 * esperados:
             warnings.append(f'Marea: STOFS solo en {n} de {esperados} spots; el resto con Copernicus (¿tabla nodal fuera de fecha?)')
+    # T189: (3) STOFS frente a los otros nodos de STOFS de alrededor (los de los spots a VECINOS_KM o menos, cada nodo una
+    # vez). Solo donde Copernicus es demasiado flojo para confirmar el sentido (Bocas del Toro): si el nodo del spot va
+    # claramente al contrario que los de su alrededor (mediana por debajo de SENTIDO_REVES), sin rumbo. Donde Copernicus sí
+    # confirma a STOFS, manda Copernicus: en Sabang, los spots buenos tienen cerca el nodo malo de Kilima Wall y, contando
+    # vecinos sin más, perdían el rumbo.
+    try:
+        nodo = {sid: stofs['spots'][sid]['nodo'] for sid in predichas}
+        for sid, (u, v) in predichas.items():
+            m = out.get(sid, {}).get('marea')
+            if m is None or m.get('sinRumbo') or m.get('maxKmh', 0) < SENTIDO_KMH or not flojo.get(sid):
+                continue
+            por_nodo = {}
+            for o in predichas:
+                if nodo[o] != nodo[sid] and nodo[o] not in por_nodo and _km(spots[sid], spots[o]) <= VECINOS_KM:
+                    por_nodo[nodo[o]] = _corr(u, v, *predichas[o])
+            cs = [c for c in por_nodo.values() if c is not None]
+            if cs and float(np.median(cs)) < SENTIDO_REVES:
+                m['sinRumbo'] = ['vecinos', round(float(np.median(cs)), 2)]
+    except Exception as e:  # noqa: BLE001 — sin esta comprobación se sigue con las otras dos
+        warnings.append(f'Marea, vecinos de STOFS: {type(e).__name__} {str(e)[:120]}')
+    dudosos = collections.Counter(o['marea']['sinRumbo'][0] for o in out.values() if o['marea'].get('sinRumbo'))
+    print(f'  · marea sin rumbo (sentido dudoso, T189): {sum(dudosos.values())} spots {dict(dudosos)}', flush=True)
     return out

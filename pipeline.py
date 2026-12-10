@@ -550,6 +550,11 @@ def copernicus(spots, start, end, direct=False, sat_start=None):
                         # marea dentro, su ficha cambiaría sola. Solo el motor de la 1.2 lee «cMar» y «cMarDir».
                         h['mar'] = None if v is None else round(v, 1)
                         h['marDir'] = None if r is None else (round(r / 5) * 5) % 360
+                        # T189: con el sentido de la marea dudoso (marea.py, SENTIDO_MIN), sin rumbo: solo la velocidad.
+                        if m['marea'].get('sinRumbo'):
+                            h['marDir'] = None
+            if SUMAR_MAREA and m['marea'].get('sinRumbo'):
+                res[sid]['sinRumbo'] = m['marea']['sinRumbo']
         print(f'  · marea ({len(mareas)} spots)')
     # Puente de la corriente: en sus spots solo queda la global con la marea («mar»); sin marea, nada (como hasta ahora).
     for sid in puente:
@@ -666,6 +671,15 @@ CORRIENTE_LEJOS = os.environ.get('DIVY_CORRIENTE_LEJOS') == '1'
 # Respaldo de la corriente (23 nov, sin aprobar): Open-Meteo para los spots sin corriente usable por la app (main()).
 RESPALDO_LEJOS = os.environ.get('DIVY_RESPALDO_LEJOS') == '1'
 LEJOS_KM = 3.0
+# T189: las otras distancias de la app (forecast-data.ts, MAX_CELL_KM_IBI_CANARIAS y MAX_CELL_KM_GLO) para dar el rumbo del
+# mismo modelo que la velocidad.
+IBI_CANARIAS_KM = 5.5
+GLO_MAX_KM = 10.0
+
+
+def en_canarias(pos):
+    """Como enCanarias de la app (app/src/data/canarias.ts): caja de las islas."""
+    return 27.55 <= pos[0] <= 29.5 and -18.4 <= pos[1] <= -13.3
 ECMWF01 = os.environ.get('DIVY_ECMWF01') == '1'
 ECMWF01_OLAS = ECMWF01 and os.environ.get('DIVY_ECMWF01_OLAS') in ('respaldo', 'todo')
 ECMWF01_ANTES_DEL_GLOBAL = ECMWF01_OLAS and os.environ.get('DIVY_ECMWF01_OLAS') == 'todo'
@@ -760,9 +774,32 @@ def merge(spots, om, cop, now, start, end, alerts=None, buoy=None, wind=None, pr
             cur = c.get('currents', {}).get(t, {})
             # Dirección: la del modelo más fino disponible (MEDSEA en el Mediterráneo, si no IBI, si no el global).
             # Con DIVY_SUMAR_MAREA, «mar» trae la global con la marea sumada (copernicus()); «glo» y su rumbo, como siempre.
-            c_dir = next((cur.get(k + 'Dir') for k in ('med', 'ibi', 'reg', 'glo') if cur.get(k) is not None), row.get('cOmDir'))
+            # T189: el rumbo, del mismo modelo que la velocidad que usa la app (forecast-data.ts): el regional con su celda a
+            # 3 km o menos (IBI a 5,5 km en Canarias), si no la global a 10 km o menos, si no Open-Meteo. Antes era el primero
+            # con dato aunque la app no usara su velocidad: en 13 spots de Filipinas con la global a más de 10 km, velocidad
+            # de Open-Meteo y rumbo de Copernicus con la marea. Por lo mismo, sin la global no va la suma con la marea.
+            sc = c.get('seaCell', {})
+            usa = [k for k in ('med', 'ibi', 'reg') if cur.get(k) is not None and sc.get(k) is not None and sc[k] <= LEJOS_KM]
+            if not usa and cur.get('ibi') is not None and sc.get('ibi') is not None and sc['ibi'] <= IBI_CANARIAS_KM and en_canarias(spots[sid]):
+                usa = ['ibi']
+            glo_ok = sc.get('glo') is not None and sc['glo'] <= GLO_MAX_KM
+            if not usa and glo_ok and cur.get('glo') is not None:
+                usa = ['glo']
+            if usa:
+                c_dir = cur.get(usa[0] + 'Dir')
+            elif glo_ok and cur.get('mar') is not None:
+                c_dir = None  # solo la global con la marea (puente): su rumbo va en cMarDir
+            else:
+                c_dir = row.get('cOmDir')
+            # La app toma el rumbo de cMarDir siempre que haya cMar: con un regional (su velocidad) o sin la global a 10 km
+            # (velocidad de Open-Meteo), cMar no va. Antes, en 64 spots de PacIOOS y CariCOOS y 50 de Canarias con IBI lejos,
+            # velocidad del regional y rumbo de la global con la marea (revisión de T189).
+            mar, mar_dir = (cur.get('mar'), cur.get('marDir')) if glo_ok and usa in ([], ['glo']) else (None, None)
+            # T189: sentido de la marea dudoso: sin rumbo en las horas que lo daría la global con la marea (la velocidad no cambia).
+            if c.get('sinRumbo') and usa == ['glo'] and mar is not None:
+                c_dir = None
             vals = {**row, 'cMed': cur.get('med'), 'cIbi': cur.get('ibi'), 'cReg': cur.get('reg'), 'cGlo': cur.get('glo'), 'cDir': c_dir,
-                    'cMar': cur.get('mar'), 'cMarDir': cur.get('marDir')}
+                    'cMar': mar, 'cMarDir': mar_dir}
             for k in COLUMNS:
                 cols[k].append(vals.get(k))
         sea_km = dict(c.get('seaCell', {}))
@@ -965,7 +1002,8 @@ def main():
         with_data = sum(1 for v in cop_spots.values() if v['currents'] or v['profiles'])  # 0 si no se pudo ni empezar
         if with_data >= 0.5 * len(spots):
             cop = {'generatedAt': iso(now), 'warnings': list(warnings), 'spots': {sid: {
-                'seaCell': v['seaCell'], 'currents': v['currents'], 'waves': v['waves'], 'profiles': v['profiles'], 'satellite': v['satellite'], 'hr': v['hr']} for sid, v in cop_spots.items()}}
+                'seaCell': v['seaCell'], 'currents': v['currents'], 'waves': v['waves'], 'profiles': v['profiles'], 'satellite': v['satellite'], 'hr': v['hr'],
+                **({'sinRumbo': v['sinRumbo']} if v.get('sinRumbo') else {})} for sid, v in cop_spots.items()}}
             fresh_cop = True
         else:
             # Fiabilidad (Luka, 13 oct): si Copernicus falla (p. ej. caída de su servidor de acceso), no se publica una
