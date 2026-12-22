@@ -30,7 +30,10 @@ def copia(nombre):
 
 
 def lanzar(d, modo, grupo, t139, previa=None):
-    env = {**os.environ, 'DIVY_T139': t139, 'T139_CAPTURA': str(d / f'captura-{modo}')}
+    # Las variables que producción tiene encendidas (gh variable list, 22 dic), como las pasa prevision.yml.
+    prod = {'DIVY_MAREA': '1', 'DIVY_SUMAR_MAREA': '1', 'DIVY_MAREA_FUENTE': 'stofs', 'DIVY_ECMWF01': '1',
+            'DIVY_CORRIENTE_LEJOS': '1', 'DIVY_RESPALDO_LEJOS': '1'}
+    env = {**os.environ, **prod, 'DIVY_T139': t139, 'T139_CAPTURA': str(d / f'captura-{modo}')}
     if previa:
         env['T139_CAPTURA_PREVIA'] = str(previa)
     log = open(OUT / f'log-{d.name}-{modo}.txt', 'w')
