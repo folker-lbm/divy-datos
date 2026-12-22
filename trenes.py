@@ -93,8 +93,9 @@ def hm0_viento(u_kmh, f_km):
 
 
 def cargar_rayos(path=RAYOS, excluidos=EXCLUIDOS):
-    """{id: {"f": [72 km], "s": "0/1 x 72"}} de T126 (mundo, 19 nov) y de España (mismo método, 27 nov), sin los excluidos
-    ni los curados."""
+    """{id: {"f": [72 km], "s": "0/1 x 72", "c": [lat, lng]}} de T126 (mundo, 19 nov) y de España (mismo método, 27 nov),
+    sin los excluidos ni los curados. `c`, la coordenada con la que se calcularon (catálogo de T186, 22 dic; ulong-channel,
+    laje-do-cavalo-marinho-joao-fernandinho y ventanas-del-canelo, rehechos con su coordenada nueva)."""
     with gzip.open(path, 'rt') as fh:
         rayos = json.load(fh)
     fuera = dict(json.loads(Path(excluidos).read_text())['spots']) if excluidos and Path(excluidos).exists() else {}
@@ -262,6 +263,12 @@ MODELOS = [
 GLOBAL = 'cmems_mod_glo_wav_anfc_0.083deg_PT3H-i'
 ORDEN = ('med', 'ibi', 'reg', 'glo')
 COLUMNAS = ('fE', 'k', 'minReg', 'tD')
+COORD_MAX_KM = 0.1  # los rayos valen para su coordenada (`c`); si el catálogo la mueve más, ese spot va sin trenes
+
+
+def _km(a, b):
+    la = math.radians((a[0] + b[0]) / 2)
+    return math.hypot((a[0] - b[0]) * 111.2, (a[1] - b[1]) * 111.2 * math.cos(la))
 
 
 def _entero(v, escala):
@@ -354,6 +361,8 @@ def columnas(snap, particiones, catalogo, rayos):
         x, ray, s = particiones.get(sid), rayos.get(sid), catalogo.get(sid)
         if not x or not ray or not s or not s.get('open'):
             continue
+        if ray.get('c') and _km(ray['c'], (s['coord']['lat'], s['coord']['lng'])) > COORD_MAX_KM:
+            continue  # el catálogo ha movido el spot: sus rayos son de otra coordenada
         km = (sp.get('seaCellKm') or {}).get('wav' + x['tag'].capitalize())
         if km is None or abs(km - x['km']) > 0.15:
             continue
