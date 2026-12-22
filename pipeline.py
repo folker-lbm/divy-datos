@@ -398,13 +398,17 @@ def copernicus(spots, start, end, direct=False, sat_start=None):
     # La descarga va en paralelo con el oleaje, la temperatura y el satélite (staging, 7 nov: en serie, el grupo de Europa,
     # África y el mar Rojo pasaba de unos 22 a 37 minutos); se aplica al final, cuando ya está la corriente global.
     # T139: las particiones del oleaje, en un hilo aparte con sus propias peticiones (si fallan, nada más cambia).
-    trenes_futura = None
+    # Hilo «daemon»: si Copernicus se cuelga en él, se espera como mucho T139_ESPERA al final y la previsión sigue sin trenes.
+    trenes_hilo, trenes_res = None, {}
     if T139:
-        from concurrent.futures import ThreadPoolExecutor
+        import threading
 
         from trenes import descargar_particiones
-        trenes_pool = ThreadPoolExecutor(max_workers=1)
-        trenes_futura = trenes_pool.submit(descargar_particiones, spots, zs, t0, t1, opener, open_arco, nearest_sea_cell, WAVE_MAX_KM, T139_AVISOS)
+
+        def _trenes():
+            trenes_res.update(descargar_particiones(spots, zs, t0, t1, opener, open_arco, nearest_sea_cell, WAVE_MAX_KM, T139_AVISOS))
+        trenes_hilo = threading.Thread(target=_trenes, daemon=True)
+        trenes_hilo.start()
 
     marea_futura = None
     if MAREA:
@@ -570,13 +574,16 @@ def copernicus(spots, start, end, direct=False, sat_start=None):
         for h in res[sid]['currents'].values():
             h.pop('glo', None)
             h.pop('gloDir', None)
-    if trenes_futura is not None:
-        try:
-            for sid, x in trenes_futura.result().items():
-                res[sid]['trenes'] = x
-        except Exception as e:  # noqa: BLE001
-            T139_AVISOS.append(f'T139: {type(e).__name__} {str(e)[:160]}')
-        trenes_pool.shutdown()
+    if trenes_hilo is not None:
+        trenes_hilo.join(T139_ESPERA)
+        if trenes_hilo.is_alive():
+            T139_AVISOS.append(f'T139: las particiones no han llegado en {T139_ESPERA} s más; sin trenes en esta pasada')
+        else:
+            try:
+                for sid, x in dict(trenes_res).items():
+                    res[sid]['trenes'] = x
+            except Exception as e:  # noqa: BLE001
+                T139_AVISOS.append(f'T139: {type(e).__name__} {str(e)[:160]}')
         print(f'  · T139: particiones de {sum(1 for v in res.values() if v.get("trenes"))} spots')
     return res
 
@@ -704,6 +711,7 @@ def en_canarias(pos):
 # de Copernicus que se publica donde van las columnas, para las ejecuciones de Open-Meteo. Sin la variable, nada cambia.
 T139 = os.environ.get('DIVY_T139', '') if os.environ.get('DIVY_T139', '') in ('pruebas', '1') else ''
 T139_AVISOS: list[str] = []  # aparte: los avisos de la previsión de producción no cambian
+T139_ESPERA = 300  # s que se esperan las particiones cuando el resto de Copernicus ya ha terminado
 
 
 def t139_destinos(urls):
@@ -1122,7 +1130,9 @@ def main():
         try:
             dest = t139_destinos(args.publicar)
             if args.modo == 'completo' and fresh_cop and any(v.get('trenes') for v in cop_spots.values()):
-                particiones = {sid: v['trenes'] for sid, v in cop_spots.items() if v.get('trenes')}
+                from trenes import cargar_rayos
+                con_rayos = cargar_rayos()  # solo los spots que pueden llevar trenes (la parte de staging, más pequeña)
+                particiones = {sid: v['trenes'] for sid, v in cop_spots.items() if v.get('trenes') and sid in con_rayos}
                 if not args.publicar:
                     (OUT_DIR / 't139-particiones.json').write_text(json.dumps(particiones, separators=(',', ':')))
             elif dest:
@@ -1254,23 +1264,38 @@ def main():
     if args.publicar:
         # T139: donde van las columnas, la previsión con ellas y la parte de Copernicus con las particiones; en el resto
         # (producción con «pruebas»), exactamente lo de siempre.
+        # Primero todo lo de siempre, en el mismo orden; después, aparte y sin poder cortar lo anterior, lo de T139.
         dest = t139_destinos(args.publicar) if snapshots_t139 else []
         normal = [u for u in args.publicar if u not in dest]
+        partes = {}
         if args.modo == 'completo' and fresh_cop:
             # La parte de Copernicus, por regiones (con el mundo entero no cabría en una sola clave de KV).
             for r in regions:
                 ids = {sid for sid in spots if region_of(sid) == r}
-                parte = {**cop, 'spots': {k: v for k, v in cop['spots'].items() if k in ids}}
+                partes[r] = {**cop, 'spots': {k: v for k, v in cop['spots'].items() if k in ids}}
                 if normal:
-                    publish(normal, f'copernicus-{r}', parte)
-                if dest:
-                    publish(dest, f'copernicus-{r}', {**parte, 'spots': {k: {**v, **({'trenes': particiones[k]} if k in particiones else {})} for k, v in parte['spots'].items()}})
+                    publish(normal, f'copernicus-{r}', partes[r])
         for r in regions:
             # España sigue en «actual» (la app anterior la lee de /api/prevision).
             if normal:
                 publish(normal, 'actual' if r == 'es' else f'actual-{r}', snapshots[r])
-            if dest:
-                publish(dest, 'actual' if r == 'es' else f'actual-{r}', snapshots_t139[r])
+        for r in regions:
+            con_trenes = {}
+            if r in partes:
+                con_trenes[f'copernicus-{r}'] = ({**partes[r], 'spots': {k: {**v, **({'trenes': particiones[k]} if k in particiones else {})}
+                                                                         for k, v in partes[r]['spots'].items()}}, partes[r])
+            con_trenes['actual' if r == 'es' else f'actual-{r}'] = (snapshots_t139[r] if dest else None, snapshots[r])
+            for key, (t139, normal_data) in con_trenes.items():
+                if not dest:
+                    continue
+                try:
+                    publish(dest, key, t139)
+                except BaseException as e:  # noqa: BLE001 — publish() sale con sys.exit; aquí no puede parar nada
+                    print(f'::warning title=T139::no se pudo publicar «{key}» con trenes ({e}); va la de siempre')
+                    try:
+                        publish(dest, key, normal_data)
+                    except BaseException as e2:  # noqa: BLE001
+                        print(f'::warning title=T139::tampoco la de siempre en «{key}» ({e2})')
     print(f'Tiempo total: {(time.time() - t_start) / 60:.1f} min')
     # Un satélite parado ya no pone el trabajo en rojo (9 nov): sale como advertencia («::warning::» más arriba) y lo
     # sigue el vigilante del Worker («Satélite», un solo correo si pasa de 4 días). Así el rojo y el correo de GitHub

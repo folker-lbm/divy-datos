@@ -182,6 +182,8 @@ def entrada(rayo, trenes, viento=None, total=None, sector=None, arrecife=SIN_ARR
     - Si el total pasa de ESCALA_MAX veces la suma de las particiones, devuelve (None, None, {}): esa hora, como hoy."""
     crudos = {k: t for k in ('ww', 'sw1', 'sw2') if (t := trenes.get(k)) and t[0] is not None and t[1] is not None and t[0] > 0}
     suma = math.sqrt(sum(t[0] ** 2 for t in crudos.values()))
+    if total and suma == 0:
+        return None, None, {}  # hay oleaje pero ninguna partición: esa hora, como hoy (revisión del 22 dic)
     escala = total / suma if total and suma > 0 else 1.0
     if escala > ESCALA_MAX:
         return None, None, {}  # el total y las particiones no cuadran: esa hora, como hoy
@@ -291,7 +293,8 @@ def descargar_particiones(spots, zonas, t0, t1, abrir, abrir_directo, celda, max
             try:
                 ds = abrir(dataset_id=ds_id, variables=VARS_PARTICIONES, start_datetime=t0, end_datetime=t1, **z['bounds'])
             except Exception as e:  # noqa: BLE001
-                if abrir is abrir_directo:
+                # Solo con el servidor de acceso caído, como pipeline.py (no doblar peticiones por otros fallos).
+                if abrir is abrir_directo or 'CouldNotConnectToAuthenticationSystem' not in f'{type(e).__name__} {e}':
                     raise
                 avisos.append(f'T139 {tag}: el acceso normal falla ({type(e).__name__}); lectura directa')
                 ds = abrir_directo(dataset_id=ds_id, variables=VARS_PARTICIONES, start_datetime=t0, end_datetime=t1, **z['bounds'])
@@ -326,11 +329,12 @@ def descargar_particiones(spots, zonas, t0, t1, abrir, abrir_directo, celda, max
         except Exception as e:  # noqa: BLE001
             avisos.append(f'T139 {tag} {ds_id} (zona {", ".join(z["ids"][:2])}…): {type(e).__name__} {str(e)[:160]}')
 
-    with ThreadPoolExecutor(max_workers=6) as pool:
+    # 3 a la vez (el oleaje de siempre ya usa 6): menos carga sobre Copernicus mientras corre la previsión.
+    with ThreadPoolExecutor(max_workers=3) as pool:
         list(pool.map(lambda a: una(*a), [(tag, ds_id, z) for tag, ds_id, ok in MODELOS for z in zonas if ok(z)]))
     # El global, en las zonas con algún spot sin particiones regionales.
     falta = [z for z in zonas if any(not res[sid] for sid in z['ids'])]
-    with ThreadPoolExecutor(max_workers=6) as pool:
+    with ThreadPoolExecutor(max_workers=3) as pool:
         list(pool.map(lambda z: una('glo', GLOBAL, z), falta))
     out = {}
     for sid, por_tag in res.items():
@@ -363,8 +367,8 @@ def columnas(snap, particiones, catalogo, rayos):
             continue
         if ray.get('c') and _km(ray['c'], (s['coord']['lat'], s['coord']['lng'])) > COORD_MAX_KM:
             continue  # el catálogo ha movido el spot: sus rayos son de otra coordenada
-        km = (sp.get('seaCellKm') or {}).get('wav' + x['tag'].capitalize())
-        if km is None or abs(km - x['km']) > 0.15:
+        # El oleaje publicado sale del primer modelo con celda a 10 km o menos: tiene que ser el de las particiones.
+        if not misma_fuente(x['tag'], x['km'], sp.get('seaCellKm')):
             continue
         sector, arrecife = s['open'], s.get('reefOpen', SIN_ARRECIFE)
         barco = (s.get('entry') or {}).get('label') == 'Barco'
