@@ -406,9 +406,7 @@ def copernicus(spots, start, end, direct=False, sat_start=None):
         from trenes import descargar_particiones
 
         def _trenes():
-            # Siempre por lectura directa de la nube (arco.py), sin pasar por el servidor de acceso de Copernicus: en la prueba
-            # del 22 dic, con las particiones por el servidor, dos de cuatro pasadas tuvieron un rechazo en una descarga normal.
-            trenes_res.update(descargar_particiones(spots, zs, t0, t1, open_arco, open_arco, nearest_sea_cell, WAVE_MAX_KM, T139_AVISOS))
+            trenes_res.update(descargar_particiones(spots, zs, t0, t1, opener, open_arco, nearest_sea_cell, WAVE_MAX_KM, T139_AVISOS))
         trenes_hilo = threading.Thread(target=_trenes, daemon=True)
         trenes_hilo.start()
 
