@@ -110,6 +110,12 @@ jobs:
           # Se enciende con «gh variable set DIVY_RESPALDO_LEJOS --body 1 -R folker-lbm/divy-datos» y se apaga con «gh
           # variable delete DIVY_RESPALDO_LEJOS -R folker-lbm/divy-datos»; vale desde la ejecución siguiente.
           DIVY_RESPALDO_LEJOS: ${{ ((inputs.pruebas && inputs.puente) || vars.DIVY_RESPALDO_LEJOS == '1') && '1' || '' }}
+          # T139, oleaje por trenes (OK de Luka del 22 dic, solo pruebas; pipeline.py, T139). Interruptor: la variable del
+          # repositorio DIVY_T139. Con «pruebas», la previsión de divy-staging lleva las columnas de trenes y la de producción
+          # sale igual. Se enciende, con el OK de Luka, con «gh variable set DIVY_T139 --body pruebas -R folker-lbm/divy-datos»
+          # y una completa a mano; se apaga con «gh variable delete DIVY_T139 -R folker-lbm/divy-datos» y otra completa. «1»
+          # (columnas también en producción) no está aprobado.
+          DIVY_T139: ${{ vars.DIVY_T139 }}
         run: python -I pipeline.py --modo "${{ steps.modo.outputs.modo }}" --regiones ${{ matrix.grupo }} --cupo-om 200 ${{ inputs.forzar && '--forzar' || '' }} --publicar ${{ inputs.pruebas && 'https://divy-staging.divy-api.workers.dev' || 'https://joindivy.com https://divy-staging.divy-api.workers.dev' }}
       - name: Avisos del proceso
         if: always()
