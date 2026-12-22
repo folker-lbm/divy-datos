@@ -376,6 +376,9 @@ def columnas(snap, particiones, catalogo, rayos):
         cols = {k: [None] * n for k in COLUMNAS}
         for i in range(n):
             hs, d = sp['hs'][i], sp['dir'][i]
+            # Tope de barco en todas las horas con oleaje (solo depende del total): también en las que quedan como hoy.
+            if hs is not None and minimo_barco(hs, barco):
+                cols['minReg'][i] = 1
             fila = _fila(x, (t0 + timedelta(hours=i)).strftime('%Y-%m-%dT%H:00'))
             if hs is None or d is None or not fila or fila[0] is None or abs(fila[0] / 100 - hs) > 0.005:
                 continue  # el oleaje de esa hora no sale de estas particiones
@@ -392,7 +395,7 @@ def columnas(snap, particiones, catalogo, rayos):
             cols['k'][i] = round(factor_periodo(tm, barco), 3)
             cols['minReg'][i] = minimo_barco(hs, barco)
             cols['tD'][i] = None if dom is None or dom[3] is None else int(round(dom[3])) % 360
-        if any(v is not None for v in cols['fE']):
+        if any(v is not None for v in cols['fE']) or any(cols['minReg']):
             sp.update(cols)
             con += 1
     return con
