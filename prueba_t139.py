@@ -103,7 +103,8 @@ def main():
         c = comparar(off / 'captura-completo', pru / 'captura-completo')
         print(json.dumps(t_c), flush=True)
         print(f'== {nombre}: Open-Meteo, apagado y «pruebas» a la vez', flush=True)
-        t_o = esperar({'apagado': lanzar(off, 'open-meteo', grupo, ''),
+        # Las dos leen la parte de Copernicus de su propia ejecución completa (la de producción no está publicada).
+        t_o = esperar({'apagado': lanzar(off, 'open-meteo', grupo, '', previa=off / 'captura-completo'),
                        'pruebas': lanzar(pru, 'open-meteo', grupo, 'pruebas', previa=pru / 'captura-completo')})
         o = comparar(off / 'captura-open-meteo', pru / 'captura-open-meteo')
         print(json.dumps(t_o), flush=True)
