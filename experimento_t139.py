@@ -218,11 +218,12 @@ def main():
                         col[k].append(None)
                     continue
                 h, tm, _ = T.entrada(ray, {k: fila.get(k) for k in ('ww', 'sw1', 'sw2')}, (wind, wdir), fila['tot'][0], s['open'], s.get('reefOpen', T.SIN_ARRECIFE), barco.get(sid, False))
-                col['hsE'].append(round(h, 2))
-                col['fE'].append(T.factor_entrada(h, fila['tot'], s['open'], s.get('reefOpen', T.SIN_ARRECIFE)))
+                cuadra = h is not None  # si no, esa hora como hoy (ESCALA_MAX)
+                col['hsE'].append(round(h, 2) if cuadra else None)
+                col['fE'].append(T.factor_entrada(h, fila['tot'], s['open'], s.get('reefOpen', T.SIN_ARRECIFE)) if cuadra else None)
                 col['tm'].append(tm)
-                col['k'].append(round(T.factor_periodo(tm, barco.get(sid, False)), 3))
-                col['minReg'].append(T.minimo_barco(fila['tot'][0], barco.get(sid, False)))
+                col['k'].append(round(T.factor_periodo(tm, barco.get(sid, False)), 3) if cuadra else None)
+                col['minReg'].append(T.minimo_barco(fila['tot'][0], barco.get(sid, False)) if cuadra else None)
                 for k in ('tot', 'ww', 'sw1', 'sw2'):
                     col[k].append(fila.get(k))
                 hp = p.get('hs', [None] * len(claves))[n]

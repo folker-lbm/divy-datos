@@ -63,6 +63,9 @@ SUELO = float(os.environ.get('T139_SUELO', 0.25))
 SUELO_VIENTO = float(os.environ.get('T139_SUELO_VIENTO', 0.10))  # validación del 1 dic: el mar corto no dobla la tierra
 K_ALTURA_MIN = 0.4  # m en la entrada del tren que manda para que el periodo baje el umbral
 BANDA = float(os.environ.get('T139_BANDA', 0.1))  # margen frente al factor de hoy
+# Validación del 22 dic: si el total pasa de 1,5 veces la suma de las particiones, no cuentan el mismo mar (Cueva del
+# Zorro: 0,75 m del noreste en el total y 0,3 m del noroeste en las particiones). Esa hora sigue como hoy.
+ESCALA_MAX = float(os.environ.get('T139_ESCALA_MAX', 1.5))
 ARRECIFE = 0.6  # el «algo expuesto» del motor de hoy para lo que solo abriga el arrecife (T126, opción D)
 BARCO_DIFICIL, BARCO_BUENO = 1.5, 0.8  # umbrales de mar de barco del motor (thresholdsFor)
 TOPE_BARCO = os.environ.get('T139_TOPE_BARCO', '1') != '0'
@@ -172,10 +175,13 @@ def entrada(rayo, trenes, viento=None, total=None, sector=None, arrecife=SIN_ARR
       todo reciba el total, como hoy, y no salga más verde solo por eso.
     - El mar de viento que se forma delante no puede ser mayor que el del modelo en la celda de mar abierto (el SPM no
       limita por duración; con fetch de 30 km daba más que el modelo).
-    - El suelo va después del arrecife: ningún tren llega por debajo del 25 %, como hoy un spot abrigado."""
+    - El suelo va después del arrecife: ningún tren llega por debajo del 25 %, como hoy un spot abrigado.
+    - Si el total pasa de ESCALA_MAX veces la suma de las particiones, devuelve (None, None, {}): esa hora, como hoy."""
     crudos = {k: t for k in ('ww', 'sw1', 'sw2') if (t := trenes.get(k)) and t[0] is not None and t[1] is not None and t[0] > 0}
     suma = math.sqrt(sum(t[0] ** 2 for t in crudos.values()))
     escala = total / suma if total and suma > 0 else 1.0
+    if escala > ESCALA_MAX:
+        return None, None, {}  # el total y las particiones no cuadran: esa hora, como hoy
     det = {}
     for k, (hs, d, tm) in crudos.items():
         suelo = SUELO_VIENTO if k == 'ww' else SUELO

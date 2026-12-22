@@ -30,6 +30,9 @@ for f in sorted(d.glob('sombra-*.json')):
             if not tot:
                 continue
             h, tm, _ = T.entrada(ray, {k: v[k][i] for k in ('ww', 'sw1', 'sw2')}, (wind, wdir), tot[0], cat[sid]['open'], cat[sid].get('reefOpen', T.SIN_ARRECIFE), barco.get(sid, False))
+            if h is None:  # el total y las particiones no cuadran (ESCALA_MAX): esa hora, como hoy
+                v['hsE'][i] = v['tm'][i] = v['k'][i] = v['fE'][i] = v['minReg'][i] = None
+                continue
             v['hsE'][i], v['tm'][i], v['k'][i] = round(h, 2), tm, round(T.factor_periodo(tm, barco.get(sid, False)), 3)
             v['fE'][i] = T.factor_entrada(h, tot, cat[sid]['open'], cat[sid].get('reefOpen', T.SIN_ARRECIFE))
             v['minReg'][i] = T.minimo_barco(tot[0], barco.get(sid, False))
