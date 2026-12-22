@@ -397,6 +397,15 @@ def copernicus(spots, start, end, direct=False, sat_start=None):
     # y el límite de una clave es 25 MB): el ritmo, compacto, y la suma ya hecha en la corriente global.
     # La descarga va en paralelo con el oleaje, la temperatura y el satélite (staging, 7 nov: en serie, el grupo de Europa,
     # África y el mar Rojo pasaba de unos 22 a 37 minutos); se aplica al final, cuando ya está la corriente global.
+    # T139: las particiones del oleaje, en un hilo aparte con sus propias peticiones (si fallan, nada más cambia).
+    trenes_futura = None
+    if T139:
+        from concurrent.futures import ThreadPoolExecutor
+
+        from trenes import descargar_particiones
+        trenes_pool = ThreadPoolExecutor(max_workers=1)
+        trenes_futura = trenes_pool.submit(descargar_particiones, spots, zs, t0, t1, opener, open_arco, nearest_sea_cell, WAVE_MAX_KM, T139_AVISOS)
+
     marea_futura = None
     if MAREA:
         from concurrent.futures import ThreadPoolExecutor
@@ -561,6 +570,14 @@ def copernicus(spots, start, end, direct=False, sat_start=None):
         for h in res[sid]['currents'].values():
             h.pop('glo', None)
             h.pop('gloDir', None)
+    if trenes_futura is not None:
+        try:
+            for sid, x in trenes_futura.result().items():
+                res[sid]['trenes'] = x
+        except Exception as e:  # noqa: BLE001
+            T139_AVISOS.append(f'T139: {type(e).__name__} {str(e)[:160]}')
+        trenes_pool.shutdown()
+        print(f'  · T139: particiones de {sum(1 for v in res.values() if v.get("trenes"))} spots')
     return res
 
 
@@ -680,6 +697,20 @@ GLO_MAX_KM = 10.0
 def en_canarias(pos):
     """Como enCanarias de la app (app/src/data/canarias.ts): caja de las islas."""
     return 27.55 <= pos[0] <= 29.5 and -18.4 <= pos[1] <= -13.3
+# T139, oleaje por trenes (docs/T139-SOMBRA.md en el repositorio de la app; OK de Luka del 22 dic, solo para pruebas). Con
+# DIVY_T139=pruebas, el modo completo descarga además las particiones del oleaje (trenes.py) y la previsión que se publica
+# en divy-staging lleva las columnas fE, k, minReg y tD en los spots con trenes; la de producción sale exactamente igual
+# que sin la variable. Con DIVY_T139=1, las columnas van a todas partes (no aprobado). Las particiones viajan con la parte
+# de Copernicus que se publica donde van las columnas, para las ejecuciones de Open-Meteo. Sin la variable, nada cambia.
+T139 = os.environ.get('DIVY_T139', '') if os.environ.get('DIVY_T139', '') in ('pruebas', '1') else ''
+T139_AVISOS: list[str] = []  # aparte: los avisos de la previsión de producción no cambian
+
+
+def t139_destinos(urls):
+    """De las API donde se publica, las que reciben las columnas de T139."""
+    return [u for u in urls if T139 == '1' or (T139 == 'pruebas' and 'staging' in u)]
+
+
 ECMWF01 = os.environ.get('DIVY_ECMWF01') == '1'
 ECMWF01_OLAS = ECMWF01 and os.environ.get('DIVY_ECMWF01_OLAS') in ('respaldo', 'todo')
 ECMWF01_ANTES_DEL_GLOBAL = ECMWF01_OLAS and os.environ.get('DIVY_ECMWF01_OLAS') == 'todo'
@@ -868,6 +899,51 @@ def publish(urls, key, data):
             sys.exit(f'No se pudo publicar «{key}» en {base}: {e}')
 
 
+def t139_catalogo(regions, base):
+    """T139: {id: spot} con el sector, el arrecife y la entrada. En local, del catálogo de la app; en GitHub, el público de
+    la API que recibe las columnas."""
+    if CATALOG.exists():
+        items = spain_catalog() + [s for v in world_catalog().values() for s in v]
+    else:
+        items = []
+        for r in regions:
+            try:
+                req = urllib.request.Request(f'{base.rstrip("/")}/api/catalogo/{r}', headers={'User-Agent': 'divy-pipeline'})
+                items += json.loads(urllib.request.urlopen(req, timeout=60).read())['spots']
+            except Exception as e:  # noqa: BLE001
+                T139_AVISOS.append(f'T139: sin el catálogo de {r} ({str(e)[:80]}); esa región sin trenes')
+    return {s['id']: s for s in items}
+
+
+def t139_particiones_anteriores(base, regions):
+    """T139, modo Open-Meteo: las particiones de la última parte de Copernicus publicada donde van las columnas."""
+    out = {}
+    for r in regions:
+        try:
+            part = json.loads(api_request(base, f'copernicus-{r}'))
+            out.update({sid: v['trenes'] for sid, v in part.get('spots', {}).items() if v.get('trenes')})
+        except Exception as e:  # noqa: BLE001
+            T139_AVISOS.append(f'T139: sin particiones anteriores de {r} ({str(e)[:80]})')
+    return out
+
+
+def t139_previsiones(snapshots, particiones, regions, base):
+    """T139: copia de cada previsión con las columnas de los trenes (la original, la de producción, no se toca)."""
+    import copy
+
+    from trenes import cargar_rayos, columnas
+    rayos = cargar_rayos()
+    catalogo = t139_catalogo(regions, base)
+    out = {}
+    for r in regions:
+        snap = copy.deepcopy(snapshots[r])
+        n = columnas(snap, particiones, catalogo, rayos)
+        snap['t139'] = {'spots': n, 'avisos': T139_AVISOS[:40]}
+        out[r] = snap
+        print(f'  · T139 {r}: columnas de trenes en {n} spots')
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser(description='Previsión marina de Divy')
     ap.add_argument('--modo', choices=['completo', 'open-meteo'], default='completo')
@@ -1039,6 +1115,24 @@ def main():
                 warnings.append('Sin parte de Copernicus: solo oleaje y viento')
         print(f'Copernicus de {cop.get("generatedAt")}')
 
+    # T139: las particiones de esta ejecución (modo completo con Copernicus nuevo) o las de la última parte publicada donde
+    # van las columnas (modo Open-Meteo o Copernicus caído). Nada de esto toca «cop» ni la previsión de producción.
+    particiones = {}
+    if T139:
+        try:
+            dest = t139_destinos(args.publicar)
+            if args.modo == 'completo' and fresh_cop and any(v.get('trenes') for v in cop_spots.values()):
+                particiones = {sid: v['trenes'] for sid, v in cop_spots.items() if v.get('trenes')}
+                if not args.publicar:
+                    (OUT_DIR / 't139-particiones.json').write_text(json.dumps(particiones, separators=(',', ':')))
+            elif dest:
+                particiones = t139_particiones_anteriores(dest[0], regions)
+            elif not args.publicar and (OUT_DIR / 't139-particiones.json').exists():
+                particiones = json.loads((OUT_DIR / 't139-particiones.json').read_text())
+        except Exception as e:  # noqa: BLE001
+            T139_AVISOS.append(f'T139: {type(e).__name__} {str(e)[:160]}')
+        print(f'T139 ({T139}): particiones de {len(particiones)} spots')
+
     # La API marina de Open-Meteo solo para los spots sin oleaje o sin corriente regional de Copernicus (14 oct).
     cs = cop.get('spots', {})
     marine_for = {sid for sid in spots if not cs.get(sid, {}).get('waves') or not cs.get(sid, {}).get('currents')}
@@ -1137,6 +1231,16 @@ def main():
                                                  'sinRespaldo': sin_respaldo, 'grupo': ' '.join(sorted(args.regiones)) if args.regiones else 'todas',
                                                  'limiteDia': OM_LIMITE_DIA}}
         (OUT_DIR / out_name(r)).write_text(json.dumps(snapshots[r], ensure_ascii=False, separators=(',', ':')))
+    snapshots_t139 = {}
+    if T139 and particiones and (t139_destinos(args.publicar) or not args.publicar):
+        try:
+            snapshots_t139 = t139_previsiones(snapshots, particiones, regions, (t139_destinos(args.publicar) or ['https://joindivy.com'])[0])
+            if not args.publicar:
+                for r, snap in snapshots_t139.items():
+                    (OUT_DIR / f't139-{out_name(r)}').write_text(json.dumps(snap, ensure_ascii=False, separators=(',', ':')))
+        except Exception as e:  # noqa: BLE001
+            T139_AVISOS.append(f'T139: {type(e).__name__} {str(e)[:160]}')
+            snapshots_t139 = {}
     n_hours = sum(sum(v is not None for v in s['hs']) for snap in snapshots.values() for s in snap['spots'].values())
     print(f'OK salida/ · {len(spots)} spots · {n_hours} horas · avisos: {warnings or "ninguno"}')
     if args.muestra:
@@ -1148,14 +1252,25 @@ def main():
     if n_hours == 0:
         sys.exit('Open-Meteo no devolvió horas: no se publica')
     if args.publicar:
+        # T139: donde van las columnas, la previsión con ellas y la parte de Copernicus con las particiones; en el resto
+        # (producción con «pruebas»), exactamente lo de siempre.
+        dest = t139_destinos(args.publicar) if snapshots_t139 else []
+        normal = [u for u in args.publicar if u not in dest]
         if args.modo == 'completo' and fresh_cop:
             # La parte de Copernicus, por regiones (con el mundo entero no cabría en una sola clave de KV).
             for r in regions:
                 ids = {sid for sid in spots if region_of(sid) == r}
-                publish(args.publicar, f'copernicus-{r}', {**cop, 'spots': {k: v for k, v in cop['spots'].items() if k in ids}})
+                parte = {**cop, 'spots': {k: v for k, v in cop['spots'].items() if k in ids}}
+                if normal:
+                    publish(normal, f'copernicus-{r}', parte)
+                if dest:
+                    publish(dest, f'copernicus-{r}', {**parte, 'spots': {k: {**v, **({'trenes': particiones[k]} if k in particiones else {})} for k, v in parte['spots'].items()}})
         for r in regions:
             # España sigue en «actual» (la app anterior la lee de /api/prevision).
-            publish(args.publicar, 'actual' if r == 'es' else f'actual-{r}', snapshots[r])
+            if normal:
+                publish(normal, 'actual' if r == 'es' else f'actual-{r}', snapshots[r])
+            if dest:
+                publish(dest, 'actual' if r == 'es' else f'actual-{r}', snapshots_t139[r])
     print(f'Tiempo total: {(time.time() - t_start) / 60:.1f} min')
     # Un satélite parado ya no pone el trabajo en rojo (9 nov): sale como advertencia («::warning::» más arriba) y lo
     # sigue el vigilante del Worker («Satélite», un solo correo si pasa de 4 días). Así el rojo y el correo de GitHub
